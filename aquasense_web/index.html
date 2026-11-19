@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AQUASENSE – Water Test Records</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>AQUASENSE</h1>
+      <p>Water potability screening records</p>
+    </div>
+    <div class="actions">
+      <span id="status" class="status" role="status">Loading…</span>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- HOME: one box per test day -->
+    <section id="homeView">
+      <h2 class="section-title">Test days</h2>
+      <p class="section-sub" id="daysCount"></p>
+      <div id="homeMessage" class="message" hidden></div>
+      <div id="dayGrid" class="day-grid"></div>
+    </section>
+
+    <!-- DAY: all tests of the chosen day -->
+    <section id="dayView" hidden>
+      <a href="#" class="back">← All test days</a>
+      <h2 class="section-title" id="dayTitle"></h2>
+
+      <div class="tiles" aria-label="Filter tests">
+        <button type="button" class="tile" id="tileAll" aria-pressed="true">
+          <span class="label">Total tests</span><span class="value" id="cntAll">0</span>
+        </button>
+        <button type="button" class="tile safe" id="tileSafe" aria-pressed="false">
+          <span class="label">Safe</span><span class="value" id="cntSafe">0</span>
+        </button>
+        <button type="button" class="tile unsafe" id="tileUnsafe" aria-pressed="false">
+          <span class="label">Unsafe</span><span class="value" id="cntUnsafe">0</span>
+        </button>
+      </div>
+
+      <section class="card">
+        <div id="dayMessage" class="message" hidden></div>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>pH</th>
+                <th>TDS<small>ppm</small></th>
+                <th>Turbidity<small>NTU</small></th>
+                <th>Temp<small>°C</small></th>
+                <th>DO<small>mg/L</small></th>
+                <th>EC<small>µS/cm</small></th>
+                <th>Passed</th>
+                <th>Verdict</th>
+                <th>Failed parameters</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <p class="foot">Screening results only. DO and EC are estimated from temperature and TDS and are not direct measurements. This is not a replacement for laboratory testing.</p>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
