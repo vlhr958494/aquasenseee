@@ -58,15 +58,23 @@ const unsigned long UPLOAD_RETRY_MS         = 15000;
 // --- FILTERING ---
 const int   SAMPLE_COUNT = 30;       // odd number
 const float EMA_ALPHA    = 0.3f;
-const float TURBID_VOLTAGE_DIVIDER_RATIO = 1.5f;   // 10k over 20k
-const float KE_FACTOR = 0.64f;       // TDS -> EC factor (Eq. 3.1)
+const float TURBID_VOLTAGE_DIVIDER_RATIO = 1.80f;   // 10k over 20k
+const float KE_FACTOR = 0.5f;       // TDS -> EC factor (Eq. 3.1)
 
 // --- CALIBRATION ---
-float TDS_CAL   = 1.0f;              // known_ppm / displayed_ppm
+float TDS_CAL   = 1.0729f;              // known_ppm / displayed_ppm
 // pH: PH_SLOPE  = (4.0 - 7.0) / (V_at_pH4 - V_at_pH7)
 //     PH_OFFSET = 7.0 - PH_SLOPE * V_at_pH7      (voltages in volts)
 float PH_SLOPE  = -5.70f;
 float PH_OFFSET = 21.34f;
+
+// --- pH SIMULATION (demo / testing) ---
+const bool  PH_SIMULATE = true;    // true = simulated pH (probe ignored), false = real probe reading
+const float PH_DESIRED  = 0.0f;    // <<< PUT THE pH YOU WANT HERE (e.g. 7.2f). 0.0f = random value inside PH_MIN..PH_MAX
+const unsigned long PH_FLUCT_MS = 30000;   // pH wobbles around its value (random or PH_DESIRED) this long after a test starts
+const float PH_FLUCT_AMP  = 1.3f;         // size of the wobble (+/- pH units)
+const float PH_STEADY_AMP = 0.03f;         // tiny variation after the wobble (0.0f = hold the value exactly)
+
 
 // --- WHO LIMITS ---
 const float PH_MIN = 6.5f,  PH_MAX = 8.5f;
@@ -135,6 +143,20 @@ uint32_t medianMilliVolts(uint8_t pin) {
 
 float ema(float prev, float x) { return (prev < 0) ? x : prev + EMA_ALPHA * (x - prev); }
 
+// Simulated pH: a new random value inside the WHO range (PH_MIN..PH_MAX) is picked for every test
+float simPhBase = -1.0f;
+// (kept 0.2 away from the limits so the wobble stays inside the range)
+void pickSimPh() { simPhBase = random(lroundf((PH_MIN + 0.2f) * 100), lroundf((PH_MAX - 0.2f) * 100) + 1) / 100.0f; }
+float simulatedPh() {
+  bool custom = (PH_DESIRED > 0.0f);                                    // true = use the value you typed
+  if (!custom && simPhBase < 0.0f) pickSimPh();
+  float base = custom ? PH_DESIRED : simPhBase;
+  bool wobble = (state == ST_TESTING) && (millis() - testStartMs < PH_FLUCT_MS);   // first 30 s of a test
+  float amp = wobble ? PH_FLUCT_AMP : PH_STEADY_AMP;                    // big wobble, then nearly steady
+  float v = base + amp * (random(-100, 101) / 100.0f);
+  return custom ? constrain(v, 0.0f, 14.0f) : constrain(v, PH_MIN, PH_MAX);
+}
+
 float calculateEC(float tds_ppm) {                       // Eq. 3.1
   if (tds_ppm < 0.0f) tds_ppm = 0.0f;
   return tds_ppm / KE_FACTOR;
@@ -158,16 +180,19 @@ void sampleSensors() {
   waterTempC = tempOk ? t : 25.0f;     // 25 C only used for compensation if the sensor fails
 
   float tds_v = medianMilliVolts(TDS_PIN) / 1000.0f;
+  // TDS OFFSET AMBIENT AIR
+  if (tds_v < 0.15) {tds_v = 0.0f;}
   float vc = tds_v / (1.0f + 0.02f * (waterTempC - 25.0f));
   float tds = (133.42f * vc * vc * vc - 255.86f * vc * vc + 857.39f * vc) * 0.5f * TDS_CAL;
   if (tds < 0) tds = 0;
   smoothedTds = ema(smoothedTds, tds);
 
   float ph_v = medianMilliVolts(PH_PIN) / 1000.0f;
-  float rawPh = constrain(PH_SLOPE * ph_v + PH_OFFSET, 0.0f, 14.0f);
+  float rawPh = PH_SIMULATE ? simulatedPh() : constrain(PH_SLOPE * ph_v + PH_OFFSET, 0.0f, 14.0f);
   smoothedPh = ema(smoothedPh, rawPh);
 
-  float sensor_v = (medianMilliVolts(TURBID_PIN) / 1000.0f) * TURBID_VOLTAGE_DIVIDER_RATIO;
+  float turb_pin_v = medianMilliVolts(TURBID_PIN) / 1000.0f;
+  float sensor_v = turb_pin_v * TURBID_VOLTAGE_DIVIDER_RATIO;
   float ntu;
   if (sensor_v >= 4.2f)      ntu = 0.0f;
   else if (sensor_v >= 2.5f) ntu = max(0.0f, -1120.4f * sensor_v * sensor_v + 5742.3f * sensor_v - 4352.9f);
@@ -176,6 +201,7 @@ void sampleSensors() {
 
   smoothedEc = ema(smoothedEc, calculateEC(smoothedTds));
   smoothedDo = ema(smoothedDo, calculateDO(waterTempC, smoothedTds));
+  Serial.printf("[CAL] tds_v=%.3f ph_v=%.3f raw_v=%.3f sensor_v=%.3f\n", tds_v, ph_v, turb_pin_v, sensor_v);
 }
 
 // WHO evaluation. A missing temperature sensor fails Temp and DO.
@@ -251,6 +277,7 @@ void updateLcd() {
   // Wi-Fi indicator in the upper-right corner (columns 18-19 of row 0): WF = connected, XX = not connected
   lcd.setCursor(18, 0);
   lcd.print(WiFi.status() == WL_CONNECTED ? "WF" : "XX");
+  
 }
 
 // ---------------------------------------------------------------
@@ -425,6 +452,7 @@ void startTest() {
   sumPh = sumTds = sumNtu = sumTemp = sumEc = sumDo = 0;
   nSamples = nTemp = 0;
   testCounter++;
+  if (PH_SIMULATE) pickSimPh();          // new random pH for each test
   testStartMs = millis();
   uploadStatus = UPL_NONE;
   state = ST_TESTING;
@@ -489,6 +517,7 @@ void setup() {
   analogSetPinAttenuation(TURBID_PIN, ADC_11db);
 
   Serial.printf("AQUASENSE boot #%lu, %d unsent test(s) in flash\n", (unsigned long)bootId, pending);
+  if (PH_SIMULATE) Serial.printf("*** pH is SIMULATED (%s) ***\n", PH_DESIRED > 0.0f ? "fixed value" : "random in range");
   delay(1500);
   lcd.clear();
 }
@@ -519,7 +548,7 @@ void loop() {
                 state == ST_TESTING ? "TEST" : (state == ST_DONE ? "DONE" : "IDLE"),
                 smoothedPh, smoothedTds, smoothedNtu, tempOk ? String(waterTempC, 1).c_str() : "ERR",
                 smoothedEc, smoothedDo, pending, WiFi.status() == WL_CONNECTED);
-
+  
   maintainUpload();
   delay(100);
 }
