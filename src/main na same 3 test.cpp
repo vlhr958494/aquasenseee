@@ -215,7 +215,7 @@ void evaluateResult(TestResult& r) {
   bool doPass   = r.tempOk && r.dox >= DO_MIN;
   r.mask = (phPass) | (tempPass << 1) | (tdsPass << 2) | (turbPass << 3) | (ecPass << 4) | (doPass << 5);
   r.passed = phPass + tempPass + tdsPass + turbPass + ecPass + doPass;
-  r.safe = (r.passed >= 5);
+  r.safe = (r.passed >= 6);
 }
 
 TestResult makeLive() {
