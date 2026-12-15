@@ -1,10 +1,15 @@
 // AQUASENSE website
-// Home = one box per test day. Click a day -> that day's tests, with Total / Safe / Unsafe filters.
+// Landing: 5 most recent test days (+ "Show more" for all days, + date search).
+// Click a day -> that day's tests with Total / Safe / Unsafe filters.
 
 const TZ = (typeof CONFIG !== "undefined" && CONFIG.TIMEZONE) || "Asia/Manila";
+const RECENT_COUNT = 5;
 const DECIMALS = { ph: 2, tds: 0, turbidity: 2, temperature: 1, dissolvedOxygen: 2, ec: 0 };
 
 // ---- PURE HELPERS START (no page access) ----------------------------------
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july",
+                "august", "september", "october", "november", "december"];
+
 function pad(n) { return String(n).padStart(2, "0"); }
 
 // Understands "2026-11-12 22:35:05" and "Thu Nov 12 2026 22:35:05 GMT+0800 (...)".
@@ -24,15 +29,33 @@ function parseParts(raw) {
   return { y: +o.year, mo: +o.month, d: +o.day, h: +o.hour, mi: +o.minute, s: +o.second };
 }
 
-function dateLabel(p) {   // "Thursday, November 12, 2026"
+function dateLabel(p) {   // "November 12, 2026"  (no weekday)
   return new Date(Date.UTC(p.y, p.mo - 1, p.d)).toLocaleDateString("en-US", {
-    timeZone: "UTC", weekday: "long", year: "numeric", month: "long", day: "numeric",
+    timeZone: "UTC", year: "numeric", month: "long", day: "numeric",
   });
 }
 
 function clockLabel(p) {  // "10:35:05 PM"
   const h12 = p.h % 12 === 0 ? 12 : p.h % 12;
   return h12 + ":" + pad(p.mi) + ":" + pad(p.s) + " " + (p.h >= 12 ? "PM" : "AM");
+}
+
+// Every spelling of a date a person might type into the search bar.
+function searchText(p) {
+  const long = MONTHS[p.mo - 1], short = long.slice(0, 3);
+  const mm = pad(p.mo), dd = pad(p.d), m = p.mo, d = p.d, y = p.y;
+  return [
+    long + " " + d + ", " + y, short + " " + d + ", " + y, long + " " + dd,
+    y + "-" + mm + "-" + dd,
+    mm + "/" + dd + "/" + y, m + "/" + d + "/" + y, dd + "/" + mm + "/" + y, d + "/" + m + "/" + y,
+    mm + "-" + dd + "-" + y, dd + "-" + mm + "-" + y,
+  ].join(" ").toLowerCase();
+}
+
+function dayMatches(day, query) {
+  const tokens = String(query || "").toLowerCase().replace(/,/g, " ").split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  return tokens.every(t => day.search.includes(t));
 }
 
 function buildDays(tests) {
@@ -45,7 +68,9 @@ function buildDays(tests) {
       timeLabel: p ? clockLabel(p) : "—",
       isSafe: String(t.verdict).toUpperCase() === "SAFE",
     });
-    if (!map.has(key)) map.set(key, { key: key, label: p ? dateLabel(p) : "Date unknown", tests: [] });
+    if (!map.has(key)) {
+      map.set(key, { key: key, label: p ? dateLabel(p) : "Date unknown", search: p ? searchText(p) : "date unknown", tests: [] });
+    }
     map.get(key).tests.push(rec);
   });
   const days = Array.from(map.values());
@@ -65,9 +90,16 @@ const el = {
   refresh: document.getElementById("refresh"),
   homeView: document.getElementById("homeView"),
   dayView: document.getElementById("dayView"),
-  dayGrid: document.getElementById("dayGrid"),
+  listTitle: document.getElementById("listTitle"),
   daysCount: document.getElementById("daysCount"),
+  dayGrid: document.getElementById("dayGrid"),
   homeMessage: document.getElementById("homeMessage"),
+  search: document.getElementById("search"),
+  dateBtn: document.getElementById("dateBtn"),
+  datePick: document.getElementById("datePick"),
+  moreBtn: document.getElementById("moreBtn"),
+  moreText: document.getElementById("moreText"),
+  moreChevron: document.getElementById("moreChevron"),
   dayTitle: document.getElementById("dayTitle"),
   dayMessage: document.getElementById("dayMessage"),
   rows: document.getElementById("rows"),
@@ -79,7 +111,7 @@ const el = {
   cntUnsafe: document.getElementById("cntUnsafe"),
 };
 
-const state = { days: [], byKey: new Map(), filter: "all" };
+const state = { days: [], byKey: new Map(), filter: "all", showAll: false, query: "" };
 
 function setStatus(text, kind) {
   el.status.textContent = text;
@@ -92,25 +124,54 @@ function showMessage(node, text, isError) {
   node.className = "message" + (isError ? " err" : "");
 }
 
-/* ---------------- HOME ---------------- */
-function showHome() {
-  el.dayView.hidden = true;
-  el.homeView.hidden = false;
-  el.dayGrid.innerHTML = "";
+/* ---------------- HOME (landing) ---------------- */
+function renderDays() {
+  const query = state.query.trim();
+  const matches = state.days.filter(d => dayMatches(d, query));
+  const shown = query || state.showAll ? matches : matches.slice(0, RECENT_COUNT);
 
-  state.days.forEach(day => {
+  el.dayGrid.innerHTML = "";
+  shown.forEach(day => {
     const a = document.createElement("a");
     a.className = "day-box";
     a.href = "#day=" + day.key;
-    a.textContent = day.label;                 // only the complete date
+    a.textContent = day.label;                  // only the complete date
     el.dayGrid.appendChild(a);
   });
 
-  el.daysCount.textContent = state.days.length
-    ? state.days.length + (state.days.length === 1 ? " day" : " days") + " with recorded tests. Select a day to see its results."
-    : "";
-  showMessage(el.homeMessage,
-    state.days.length ? "" : "No tests have been logged yet. Run a test on the device and it will appear here.", false);
+  // headings
+  const total = state.days.length;
+  if (query) {
+    el.listTitle.textContent = "Search results";
+    el.daysCount.textContent = matches.length + (matches.length === 1 ? " day matches" : " days match") + " \u201C" + query + "\u201D";
+  } else if (state.showAll) {
+    el.listTitle.textContent = "All test days";
+    el.daysCount.textContent = total + (total === 1 ? " day" : " days") + " with recorded tests. Select a day to see its results.";
+  } else {
+    el.listTitle.textContent = "Recent test days";
+    el.daysCount.textContent = total
+      ? "Showing the " + Math.min(RECENT_COUNT, total) + " most recent of " + total + (total === 1 ? " day." : " days.") + " Select a day to see its results."
+      : "";
+  }
+
+  // messages
+  if (!total) showMessage(el.homeMessage, "No tests have been logged yet. Run a test on the device and it will appear here.", false);
+  else if (query && !matches.length) showMessage(el.homeMessage, "No tests found for that date. Try a format like November 12, 2026 or 2026-11-12.", false);
+  else showMessage(el.homeMessage, "", false);
+
+  // show more / show less
+  const canToggle = !query && total > RECENT_COUNT;
+  el.moreBtn.hidden = !canToggle;
+  el.moreBtn.setAttribute("aria-expanded", String(state.showAll));
+  el.moreText.textContent = state.showAll ? "Show less" : "Show more (" + (total - RECENT_COUNT) + " more " + (total - RECENT_COUNT === 1 ? "day" : "days") + ")";
+  el.moreChevron.setAttribute("d", state.showAll ? "M6 15 L12 9 L18 15" : "M6 9 L12 15 L18 9");
+}
+
+function showHome() {
+  document.body.classList.remove("in-day");
+  el.dayView.hidden = true;
+  el.homeView.hidden = false;
+  renderDays();
 }
 
 /* ---------------- DAY ---------------- */
@@ -134,6 +195,7 @@ function showDay(key) {
   const day = state.byKey.get(key);
   if (!day) { showHome(); return; }
 
+  document.body.classList.add("in-day");
   el.homeView.hidden = true;
   el.dayView.hidden = false;
   el.dayTitle.textContent = day.label;
@@ -169,7 +231,7 @@ function showDay(key) {
     list.length ? "" : "No " + (state.filter === "safe" ? "SAFE" : "UNSAFE") + " tests on this day.", false);
 }
 
-/* ---------------- routing ---------------- */
+/* ---------------- routing + events ---------------- */
 function route() {
   const m = location.hash.match(/^#day=(.+)$/);
   if (m) showDay(decodeURIComponent(m[1])); else showHome();
@@ -179,6 +241,23 @@ window.addEventListener("hashchange", () => { state.filter = "all"; route(); win
 el.tileAll.addEventListener("click", () => { state.filter = "all"; route(); });
 el.tileSafe.addEventListener("click", () => { state.filter = "safe"; route(); });
 el.tileUnsafe.addEventListener("click", () => { state.filter = "unsafe"; route(); });
+
+el.search.addEventListener("input", () => { state.query = el.search.value; renderDays(); });
+el.moreBtn.addEventListener("click", () => { state.showAll = !state.showAll; renderDays(); });
+
+// optional calendar picker (only shown where the browser supports it)
+if (typeof HTMLInputElement !== "undefined" && typeof HTMLInputElement.prototype.showPicker === "function") {
+  el.dateBtn.hidden = false;
+  el.dateBtn.addEventListener("click", () => { try { el.datePick.showPicker(); } catch (e) { el.search.focus(); } });
+  el.datePick.addEventListener("change", () => {
+    const m = el.datePick.value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return;
+    const label = dateLabel({ y: +m[1], mo: +m[2], d: +m[3] });
+    el.search.value = label;
+    state.query = label;
+    renderDays();
+  });
+}
 
 /* ---------------- data ---------------- */
 async function load() {
@@ -212,4 +291,4 @@ async function load() {
 
 el.refresh.addEventListener("click", load);
 load();
-setInterval(load, (CONFIG.REFRESH_SECONDS || 60) * 1000);
+setInterval(load, (CONFIG.REFRESH_SECONDS || 60) * 1000); 
